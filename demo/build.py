@@ -35,7 +35,6 @@ assert 'location.hash' not in js, 'unconverted hash use'
 js += "\nwindow.__demoLogin = async () => { me = await api('/hr/login', 'POST', { email: 'demo@example.com', password: 'demo-password-1' }); go('#/hr'); };\n"
 
 html = f"""<title>AI Hiring Assistant</title>
-<meta name="claude:viewport-fit-sides" content="cover">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&display=swap">
 <style>
 {css2}</style>

@@ -1,5 +1,4 @@
 <title>AI Hiring Assistant</title>
-<meta name="claude:viewport-fit-sides" content="cover">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&display=swap">
 <style>
 :root{--bg:#f6f7f9;--card:#fff;--ink:#1c2430;--muted:#667085;--line:#e3e6eb;--accent:#1f5eff;--accent-ink:#fff;--good:#12a150;--mid:#b97900;--bad:#d92d20;--tint:#eef3ff}
@@ -606,7 +605,7 @@ async function pageHr() {
     h('div', { class: 'hint' }, 'Age filters are optional and can be unlawful or unfair in some places. Check your local rules before using them. Filters only use what the resume states; missing values are flagged for review, not rejected.'),
     h('h3', {}, 'Language'), langs.el,
     h('h3', {}, 'Score weights'), h('div', { class: 'hint' }, 'How much each part of the AI match counts towards the 0-100 score. You can change this later on the job page.'), wts.el,
-    h('div', { class: 'row', style: 'margin-top:12px' }, btn));
+    h('div', { class: 'row', style: 'margin-top:12px' }, btn, h('button', { type: 'button', class: 'sec', onclick: () => pageHr() }, 'Cancel'))); // redraw = closed, empty form
   fill(view, h('div', { class: 'row spread' }, h('div', {}, h('h1', {}, 'Your jobs'), h('div', { class: 'muted' }, me.company)),
     h('button', { class: 'primary', onclick: () => { form.hidden = !form.hidden; } }, '+ New job')), form,
     jobs.length ? jobs.map((j) => h('a', { class: 'card', href: `#/hr/jobs/${j.id}` }, h('div', { class: 'row spread' }, h('strong', {}, j.title),
