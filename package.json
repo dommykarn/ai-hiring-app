@@ -1,0 +1,25 @@
+{
+  "name": "ai-hiring-app",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "AI-assisted hiring application (thesis case study)",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node test.mjs && node test-aws.mjs && node test-langchain.mjs && node test-lambda.mjs && node test-eval.mjs",
+    "build:aws": "node aws/build.mjs"
+  },
+  "dependencies": {
+    "@langchain/core": "^1.0.0",
+    "@langchain/google": "^0.1.0",
+    "@langchain/openai": "^1.0.0"
+  },
+  "optionalDependencies": {
+    "@langchain/community": "^1.0.0",
+    "pdf-parse": "^1.1.1",
+    "mammoth": "^1.8.0"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

@@ -1,0 +1,222 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  AI-assisted hiring app (thesis case study). Web Lambda behind a public function URL, pipeline Lambda for the AI steps,
+  DynamoDB for records, private S3 bucket for resume files, least-privilege IAM roles.
+  Build first with `node aws/build.mjs`, then `sam deploy --guided` from the aws folder (see aws/README.md).
+
+Parameters:
+  AiProvider:
+    Type: String
+    Default: gemini
+    AllowedValues: [gemini, openai, bedrock, mock]
+    Description: Which LLM the pipeline uses. mock = keyword matcher, no AI.
+  GoogleApiKey:
+    Type: String
+    Default: ''
+    NoEcho: true
+    Description: Gemini API key (only for AiProvider=gemini). Free tier may train on prompts, so use fictional resumes.
+  OpenAiApiKey:
+    Type: String
+    Default: ''
+    NoEcho: true
+    Description: OpenAI API key (only for AiProvider=openai).
+  GeminiModel:
+    Type: String
+    Default: gemini-flash-latest
+  OpenAiModel:
+    Type: String
+    Default: gpt-4o-mini
+  BedrockModelId:
+    Type: String
+    Default: anthropic.claude-3-haiku-20240307-v1:0
+    Description: Bedrock model or inference profile id (only for AiProvider=bedrock). Enable model access in the Bedrock console first.
+  SessionSecret:
+    Type: String
+    NoEcho: true
+    MinLength: 32
+    Description: Long random string that signs HR login cookies (at least 32 characters).
+  AllowRegister:
+    Type: String
+    Default: '1'
+    AllowedValues: ['0', '1']
+    Description: Set to 0 after your HR accounts exist, so strangers cannot register a company on the public URL.
+
+Conditions:
+  UseBedrock: !Equals [!Ref AiProvider, bedrock]
+
+Globals:
+  Function:
+    Runtime: nodejs22.x
+    Architectures: [arm64]
+    CodeUri: .build/
+    MemorySize: 512
+    Environment:
+      Variables:
+        DYNAMODB_TABLE: !Ref DataTable
+        LLM_PROVIDER: !Ref AiProvider
+        GEMINI_MODEL: !Ref GeminiModel
+        OPENAI_MODEL: !Ref OpenAiModel
+        BEDROCK_MODEL_ID: !Ref BedrockModelId
+
+Resources:
+  # ---------- storage ----------
+  DataTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: RetainExceptOnCreate
+    UpdateReplacePolicy: Retain
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: pk, AttributeType: S }
+        - { AttributeName: sk, AttributeType: S }
+      KeySchema:
+        - { AttributeName: pk, KeyType: HASH }
+        - { AttributeName: sk, KeyType: RANGE }
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      SSESpecification:
+        SSEEnabled: true
+
+  ResumeBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: RetainExceptOnCreate
+    UpdateReplacePolicy: Retain
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules: [{ ObjectOwnership: BucketOwnerEnforced }]
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+
+  ResumeBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref ResumeBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource: [!GetAtt ResumeBucket.Arn, !Sub '${ResumeBucket.Arn}/*']
+            Condition: { Bool: { 'aws:SecureTransport': 'false' } }
+
+  # ---------- AI pipeline: summarize -> score -> filters for one application ----------
+  PipelineLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${AWS::StackName}-pipeline
+      RetentionInDays: 30
+
+  PipelineFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Description: Runs processApplication for one application (invoked asynchronously by the web function)
+      Handler: lambda.pipeline
+      Timeout: 300 # LLM calls are spaced out and retried on free-tier rate limits
+      LoggingConfig:
+        LogGroup: !Ref PipelineLogs
+      Environment:
+        Variables:
+          GOOGLE_API_KEY: !Ref GoogleApiKey
+          OPENAI_API_KEY: !Ref OpenAiApiKey
+      Policies:
+        - Version: '2012-10-17'
+          Statement:
+            - Sid: ReadWriteRecords
+              Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:PutItem]
+              Resource: !GetAtt DataTable.Arn
+            - !If
+              - UseBedrock
+              - Sid: CallBedrock
+                Effect: Allow
+                Action: bedrock:InvokeModel
+                Resource:
+                  - arn:aws:bedrock:*::foundation-model/*
+                  - !Sub arn:aws:bedrock:*:${AWS::AccountId}:inference-profile/*
+              - !Ref AWS::NoValue
+      EventInvokeConfig:
+        MaximumRetryAttempts: 1
+        MaximumEventAgeInSeconds: 3600
+
+  # ---------- web app: SPA + JSON API (server.mjs) ----------
+  WebLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${AWS::StackName}-web
+      RetentionInDays: 30
+
+  WebFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Description: Serves the web app and API through a function URL
+      Handler: lambda.web
+      Timeout: 30
+      LoggingConfig:
+        LogGroup: !Ref WebLogs
+      Environment:
+        Variables:
+          SESSION_SECRET: !Ref SessionSecret # only this function signs login cookies
+          S3_BUCKET: !Ref ResumeBucket
+          PIPELINE_FUNCTION: !Ref PipelineFunction
+          COOKIE_SECURE: '1'
+          TRUST_PROXY: '1'
+          ALLOW_REGISTER: !Ref AllowRegister
+          MAX_UPLOAD_BYTES: '4000000'
+      Policies:
+        - Version: '2012-10-17'
+          Statement:
+            - Sid: ReadWriteRecords
+              Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:Query]
+              Resource: !GetAtt DataTable.Arn
+            - Sid: ResumeFiles
+              Effect: Allow
+              Action: [s3:PutObject, s3:GetObject]
+              Resource: !Sub '${ResumeBucket.Arn}/resumes/*'
+            - Sid: StartPipeline
+              Effect: Allow
+              Action: lambda:InvokeFunction
+              Resource: !GetAtt PipelineFunction.Arn
+
+  WebUrl:
+    Type: AWS::Lambda::Url
+    Properties:
+      TargetFunctionArn: !Ref WebFunction
+      AuthType: NONE
+
+  # Public function URLs need both permissions (Lambda change, October 2025); the second is limited to calls through the URL.
+  WebUrlPublicInvokeUrl:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref WebFunction
+      Action: lambda:InvokeFunctionUrl
+      Principal: '*'
+      FunctionUrlAuthType: NONE
+
+  WebUrlPublicInvokeFunction:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref WebFunction
+      Action: lambda:InvokeFunction
+      Principal: '*'
+      InvokedViaFunctionUrl: true
+
+Outputs:
+  AppUrl:
+    Description: Open this in a browser
+    Value: !GetAtt WebUrl.FunctionUrl
+  TableName:
+    Value: !Ref DataTable
+  BucketName:
+    Value: !Ref ResumeBucket
+  PipelineFunctionName:
+    Value: !Ref PipelineFunction

@@ -1,0 +1,6 @@
+data/
+node_modules/
+.env
+aws/.build/
+aws/.aws-sam/
+aws/samconfig.toml
